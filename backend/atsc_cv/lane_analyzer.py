@@ -7,6 +7,7 @@ Queue length heuristic:
   Queue length = number of consecutive vehicles from the stop line.
 """
 
+from collections import Counter
 import numpy as np
 from typing import Optional
 
@@ -25,7 +26,15 @@ class LaneAnalyzer:
         vehicle_count = len(in_roi)
 
         if vehicle_count == 0:
-            return {"vehicle_count": 0, "queue_length": 0, "stopped_count": 0, "density": 0.0, "confidence": 1.0}
+            return {
+                "vehicle_count": 0,
+                "queue_length":  0,
+                "stopped_count": 0,
+                "density":       0.0,
+                "confidence":    1.0,
+                "class_counts":  {},
+                "detections":    [],
+            }
 
         sorted_det = sorted(in_roi, key=lambda d: d.bbox[3], reverse=True)
 
@@ -45,12 +54,29 @@ class LaneAnalyzer:
         stopped     = sum(1 for d in in_roi if d.center[1] >= stop_zone_y)
         avg_conf    = float(np.mean([d.confidence for d in in_roi]))
 
+        class_counts = dict(Counter(d.class_name for d in in_roi))
+        norm_detections = [
+            {
+                "bbox": [
+                    round(max(0.0, min(1.0, d.bbox[0] / max(w, 1))), 4),
+                    round(max(0.0, min(1.0, d.bbox[1] / max(h, 1))), 4),
+                    round(max(0.0, min(1.0, d.bbox[2] / max(w, 1))), 4),
+                    round(max(0.0, min(1.0, d.bbox[3] / max(h, 1))), 4),
+                ],
+                "class":      d.class_name,
+                "confidence": round(float(d.confidence), 3),
+            }
+            for d in in_roi
+        ]
+
         return {
             "vehicle_count": vehicle_count,
             "queue_length":  queue_length,
             "stopped_count": stopped,
             "density":       round(density, 4),
             "confidence":    round(avg_conf, 3),
+            "class_counts":  class_counts,
+            "detections":    norm_detections,
         }
 
     @staticmethod

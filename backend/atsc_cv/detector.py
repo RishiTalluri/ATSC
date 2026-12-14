@@ -12,16 +12,17 @@ import numpy as np
 from pathlib import Path
 
 VEHICLE_CLASSES = {2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
+DETRAC_CLASSES  = {0: "car", 1: "van", 2: "bus", 3: "others"}
 CUSTOM_WEIGHTS  = Path(__file__).parent.parent / "atsc_traffic.pt"
 
 
 class Detection:
     __slots__ = ("bbox", "class_id", "class_name", "confidence")
 
-    def __init__(self, bbox, class_id, confidence):
+    def __init__(self, bbox, class_id, confidence, class_name=None):
         self.bbox       = bbox
         self.class_id   = class_id
-        self.class_name = VEHICLE_CLASSES.get(class_id, "vehicle")
+        self.class_name = class_name or VEHICLE_CLASSES.get(class_id, "vehicle")
         self.confidence = confidence
 
     @property
@@ -113,16 +114,44 @@ class VehicleDetector:
             return self._detect_roboflow(img)
         return self._detect_heuristic(img)
 
-    def _detect_yolo(self, img):
+    def detect_batch(self, imgs: list) -> list:
+        """Run batched inference when supported, falling back to per-image detection."""
+        if not imgs:
+            return []
+        if self.mode in ("custom", "yolov8s") and len(imgs) > 1:
+            try:
+                return self._detect_yolo_batch(imgs)
+            except Exception:
+                pass
+        return [self.detect(img) for img in imgs]
+
+    def _yolo_kwargs(self):
         kwargs = dict(verbose=False, conf=self.conf_threshold)
         if self.mode == "yolov8s":
             kwargs["classes"] = list(VEHICLE_CLASSES.keys())
-        results = self._yolo(img, **kwargs)
+        return kwargs
+
+    def _parse_yolo_result(self, result) -> list:
+        names = getattr(result, "names", None) or (
+            DETRAC_CLASSES if self.mode == "custom" else VEHICLE_CLASSES
+        )
+        dets = []
+        for box in result.boxes:
+            cls_id = int(box.cls[0])
+            cls_name = names.get(cls_id, "vehicle") if isinstance(names, dict) else "vehicle"
+            dets.append(Detection(box.xyxy[0].tolist(), cls_id, float(box.conf[0]), class_name=cls_name))
+        return dets
+
+    def _detect_yolo(self, img):
+        results = self._yolo(img, **self._yolo_kwargs())
         dets = []
         for r in results:
-            for box in r.boxes:
-                dets.append(Detection(box.xyxy[0].tolist(), int(box.cls[0]), float(box.conf[0])))
+            dets.extend(self._parse_yolo_result(r))
         return dets
+
+    def _detect_yolo_batch(self, imgs: list) -> list:
+        results = self._yolo(imgs, **self._yolo_kwargs())
+        return [self._parse_yolo_result(r) for r in results]
 
     def _detect_roboflow(self, img):
         import cv2, tempfile, os as _os
